@@ -30,7 +30,7 @@ python3 devutils/generate_patches.py \
 
 ### 4. Update ./patches/series.external and ./patches/series
 
-### 5. Check for upstream changes in external projects (ungoogled-chromium-windows, cromite, etc.) and update patches/series.external accordingly.
+### 5. Check for upstream changes in external projects (ungoogled-chromium-windows, etc.) and update patches/series.external accordingly.
 
 ## Version History
 

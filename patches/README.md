@@ -6,14 +6,14 @@ build. The apply order is defined by two series files:
 | File | Role |
 |------|------|
 | [`series`](./series) | Thorium-owned patches — applied after `overlay/` |
-| [`series.external`](./series.external) | Whitelist of external patches (ungoogled-chromium-windows, cromite) — applied first |
+| [`series.external`](./series.external) | Whitelist of external patches (ungoogled-chromium-windows) — applied first |
 
 ## Layout
 
 | Path | Files | Contents |
 |------|-------|----------|
 | `series` | 138 entries | 137 Thorium patches + 1 external patch, in apply order |
-| `series.external` | 35 entries | 14 `#[main]` + 21 `#[windows]` (0 active `#[cromite]`) |
+| `series.external` | 35 entries | 14 `#[main]` + 21 `#[windows]` |
 | `thorium/external_temp/` | 1 | Patches taken from external projects, conflict-fixed locally |
 | `thorium/fixes/` | 7 | Build fixes required by the external patch set |
 | `thorium/original/` | 126 | Thorium patches ported from upstream Thorium-LTS `other/` |
@@ -115,7 +115,6 @@ Section markers select the base directory each entry is resolved against:
 |--------|----------------|-------|
 | `#[main]` | `<ungoogled-submodule>/ungoogled-chromium/patches/` | 14 |
 | `#[windows]` (default) | `<ungoogled-submodule>/patches/` | 21 |
-| `#[cromite]` | `cromite/build/patches/` | 0 (both entries commented out pending conflict fixes) |
 
 `#[main]` supplies the prerequisites Thorium depends on (missing dependencies,
 SafeBrowsing removal, Privacy Sandbox disable, Manifest V2, AI / AI-search-shortcut

@@ -11,7 +11,7 @@ How it works:
 2. Copy ONLY the affected files from a pristine source tree (e.g. build/src_original/)
    to a temporary (or user-specified) working directory
 3. Apply all patches in the EXACT same order as build.py:
-   a. external patches (from series.external — ungoogled-windows, cromite, etc.)
+   a. external patches (from series.external — ungoogled-windows, etc.)
    b. overlay/ files copied on top
    c. Thorium-specific patches (from patches/series)
 4. Record detailed error information per patch (return code, stdout, stderr)
@@ -219,7 +219,6 @@ def _collect_external_patches() -> List[Path]:
     Supports sections:
       #[windows]  — relative to <ungoogled-submodule>/patches/
       #[main]     — relative to <ungoogled-submodule>/ungoogled-chromium/patches/
-      #[cromite]  — relative to cromite/build/patches/
     """
     if not EXTERNAL_SERIES_FILE.exists():
         return []
@@ -227,7 +226,6 @@ def _collect_external_patches() -> List[Path]:
     base_dirs = {
         'windows': UNGOOGLED_PATCH_DIR,
         'main': UNGOOGLED_MAIN_PATCH_DIR,
-        'cromite': ROOT_DIR / 'cromite' / 'build' / 'patches',
     }
 
     patches: List[Path] = []

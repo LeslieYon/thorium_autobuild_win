@@ -264,16 +264,22 @@ def _get_vcvars_path(name='64'):
     return vcvars_path
 
 
+def _build_cmd_input(args):
+    """Build the cmd.exe stdin script that sets up the VS build environment."""
+    return '\n'.join([
+        'call "%s" >nul' % _get_vcvars_path(),
+        'set DEPOT_TOOLS_WIN_TOOLCHAIN=0',
+        ' '.join(map('"{}"'.format, args)),
+        'exit\n',
+    ])
+
+
 def _run_build_process(*args, **kwargs):
     """
     Runs the subprocess with the correct environment variables for building
     """
-    cmd_input = ['call "%s" >nul' % _get_vcvars_path()]
-    cmd_input.append('set DEPOT_TOOLS_WIN_TOOLCHAIN=0')
-    cmd_input.append(' '.join(map('"{}"'.format, args)))
-    cmd_input.append('exit\n')
     subprocess.run(('cmd.exe', '/k'),
-                   input='\n'.join(cmd_input),
+                   input=_build_cmd_input(args),
                    check=True,
                    encoding=ENCODING,
                    **kwargs)
@@ -283,15 +289,11 @@ def _run_build_process_timeout(*args, timeout):
     """
     Runs the subprocess with timeout for CI environments
     """
-    cmd_input = ['call "%s" >nul' % _get_vcvars_path()]
-    cmd_input.append('set DEPOT_TOOLS_WIN_TOOLCHAIN=0')
-    cmd_input.append(' '.join(map('"{}"'.format, args)))
-    cmd_input.append('exit\n')
     with subprocess.Popen(('cmd.exe', '/k'), encoding=ENCODING, stdin=subprocess.PIPE,
                           creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) as proc:
         if proc.stdin is None:
             raise RuntimeError('Build process stdin pipe was not created')
-        proc.stdin.write('\n'.join(cmd_input))
+        proc.stdin.write(_build_cmd_input(args))
         proc.stdin.close()
         try:
             proc.wait(timeout)
@@ -336,7 +338,8 @@ def _compute_ci_build_timeout():
     return timeout
 
 
-def _run_build_process_with_retry(*args, max_attempts=3, retry_delay=10, timeout=None):
+def _run_build_process_with_retry(*args, max_attempts=_BUILD_RETRY_LIMIT,
+                                  retry_delay=_BUILD_RETRY_DELAY, timeout=None):
     """
     Runs a build command, retrying transient failures after a short delay.
 
@@ -455,10 +458,9 @@ def _apply_external_patches(source_tree, patch_bin_path):
 
       #[windows]  (default) — resolve relative to <submodule>/patches/
       #[main]               — resolve relative to <submodule>/ungoogled-chromium/patches/
-      #[cromite]            — resolve relative to cromite/build/patches/
 
     This allows patches from multiple project sources (ungoogled-chromium-windows,
-    cromite, etc.) to be referenced in a single unified series file.
+    etc.) to be referenced in a single unified series file.
     """
     get_logger().info('Applying external patches from series.external...')
     series_file = _EXTERNAL_SERIES_FILE
@@ -470,7 +472,6 @@ def _apply_external_patches(source_tree, patch_bin_path):
     _BASE_DIRS = {
         'windows': _UNGOOGLED_PATCH_DIR,
         'main': _UNGOOGLED_CHROMIUM_DIR / 'patches',
-        'cromite': _ROOT_DIR / 'cromite' / 'build' / 'patches',
     }
 
     # Parse entries with section markers
@@ -521,18 +522,10 @@ def _apply_thorium_patches(source_tree, patch_bin_path):
         get_logger().warning('No series file found at %s', series_file)
         return
 
-    # Read patch list from series file
-    patch_entries = []
-    with open(series_file, 'r', encoding=ENCODING) as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith('#'):
-                patch_entries.append(line)
-
-    # Generate patch paths from series entries
+    # Generate patch paths from series entries.
+    # Entry format: thorium/<category>/<patch-name>.patch
     patch_paths = []
-    for entry in patch_entries:
-        # Entry format: thorium/<category>/<patch-name>.patch
+    for entry in _read_list_file(series_file):
         patch_path = _ROOT_DIR / 'patches' / entry
         if not patch_path.exists():
             get_logger().warning('Patch file not found: %s', patch_path)
@@ -614,6 +607,40 @@ def _sync_brand_strings(source_tree):
         get_logger().warning('Brand string sync failed (non-fatal): %s', exc)
 
 
+def _copy_overlay_tree(overlay_root, source_tree):
+    """Copy every file under overlay_root into source_tree, mirroring structure.
+
+    Files whose content already matches the destination (size + SHA-256) are
+    skipped. Returns (overwrite_count, new_count, skip_count).
+    """
+    new_count = 0
+    overwrite_count = 0
+    skip_count = 0
+    for f in overlay_root.rglob('*'):
+        if not f.is_file() or f.name == '.gitkeep':
+            continue
+        rel = f.relative_to(overlay_root)
+        dst = source_tree / rel
+        existed_before = dst.exists()
+
+        # When overwriting, skip if content is already identical (hash match)
+        if existed_before and dst.is_file():
+            if f.stat().st_size == dst.stat().st_size:
+                if hashlib.sha256(f.read_bytes()).digest() == hashlib.sha256(dst.read_bytes()).digest():
+                    skip_count += 1
+                    continue
+
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+
+        if existed_before:
+            overwrite_count += 1
+        else:
+            new_count += 1
+
+    return overwrite_count, new_count, skip_count
+
+
 def _apply_source_overrides(source_tree):
     """
     Apply ALL source overrides from overlay/ to the Chromium source tree.
@@ -635,36 +662,8 @@ def _apply_source_overrides(source_tree):
         return
 
     get_logger().info('Applying source overrides from overlay/...')
-    
-    # Walk through overlay directory and copy each file
-    new_count = 0
-    overwrite_count = 0
-    skip_count = 0
-    for f in overlay_src.rglob('*'):
-        if not f.is_file() or f.name == '.gitkeep':
-            continue
-        rel = f.relative_to(overlay_src)
-        dst = source_tree / rel
-        existed_before = dst.exists()
-
-        # When overwriting, skip if content is already identical (hash match)
-        if existed_before and dst.is_file():
-            if f.stat().st_size == dst.stat().st_size:
-                if hashlib.sha256(f.read_bytes()).digest() == hashlib.sha256(dst.read_bytes()).digest():
-                    skip_count += 1
-                    continue
-
-        # Create parent directory if needed
-        dst.parent.mkdir(parents=True, exist_ok=True)
-
-        # Copy the file
-        shutil.copy2(f, dst)
-
-        if existed_before:
-            overwrite_count += 1
-        else:
-            new_count += 1
-
+    overwrite_count, new_count, skip_count = _copy_overlay_tree(
+        overlay_src, source_tree)
     get_logger().info('Source overrides applied: %d overwritten, %d new files, %d skipped (identical)',
                       overwrite_count, new_count, skip_count)
 
@@ -762,32 +761,9 @@ def _download_and_apply_extra_overlay(source_tree, overlay_url):
             get_logger().info('Stripping single top-level directory: %s',
                               overlay_root.name)
 
-        # Copy files to source tree (same logic as _apply_source_overrides)
         get_logger().info('Applying extra overlay from: %s', overlay_root)
-        new_count = 0
-        overwrite_count = 0
-        skip_count = 0
-        for f in overlay_root.rglob('*'):
-            if not f.is_file() or f.name == '.gitkeep':
-                continue
-            rel = f.relative_to(overlay_root)
-            dst = source_tree / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            existed_before = dst.exists()
-
-            # When overwriting, skip if content is already identical (hash match)
-            if existed_before and dst.is_file():
-                if f.stat().st_size == dst.stat().st_size:
-                    if hashlib.sha256(f.read_bytes()).digest() == hashlib.sha256(dst.read_bytes()).digest():
-                        skip_count += 1
-                        continue
-
-            shutil.copy2(f, dst)
-            if existed_before:
-                overwrite_count += 1
-            else:
-                new_count += 1
-
+        overwrite_count, new_count, skip_count = _copy_overlay_tree(
+            overlay_root, source_tree)
         get_logger().info(
             'Extra overlay applied: %d overwritten, %d new files, %d skipped (identical)',
             overwrite_count, new_count, skip_count)
@@ -947,7 +923,7 @@ def _apply_all_patches(source_tree, patch_bin_path, is_x86=False, is_arm=False):
     """Apply all Thorium-related patches and brand string sync.
 
     This is the single call site for the complete patch chain:
-      1. External patches (from series.external — ungoogled-windows, cromite, etc.)
+      1. External patches (from series.external — ungoogled-windows, etc.)
       2. Widevine CDM version injection (from overlay manifest)
       3. Source overrides from overlay/
       4. Safe browsing auto-extraction
@@ -1147,15 +1123,6 @@ def main():
         help=('URL to a compressed archive that will be downloaded and applied '
               'as an additional overlay after the standard overlay/ directory. '
               'Can also be set via THORIUM_EXTRA_OVERLAY_URL environment variable.'))
-    parser.add_argument(
-        '--build-retries', type=int, default=3,
-        help=('Number of attempts for each ninja build phase. Transient '
-              'failures (crashed helpers, file locks, ...) are retried after '
-              'a short delay. Default: %(default)s'))
-    parser.add_argument(
-        '--retry-delay', type=int, default=10,
-        help=('Seconds to wait before retrying a failed ninja build phase. '
-              'Default: %(default)s'))
     args = parser.parse_args()
 
     # Read target Chromium version from chromium_version.txt
@@ -1385,28 +1352,23 @@ def main():
         ninja_phase2 = _ninja_common + ['mini_installer']
         all_ninja_phases = [ninja_phase1, ninja_phase2]
 
-        # Run ninja build in phases
+        # Run ninja build in phases. Only CI imposes a timeout, so a
+        # KeyboardInterrupt (the timeout signal) can only arise there. The
+        # budget is recomputed per phase so later phases see the time already
+        # spent by earlier ones.
         get_logger().info('Starting Thorium build for SIMD variant: %s', args.simd)
-        if args.ci:
-            try:
-                for phase_args in all_ninja_phases:
-                    _run_build_process_with_retry(
-                        *phase_args,
-                        max_attempts=args.build_retries,
-                        retry_delay=args.retry_delay,
-                        timeout=_compute_ci_build_timeout())
-            except KeyboardInterrupt:
-                get_logger().info('Build timed out, will resume in next stage.')
-                sys.exit(2)
-            get_logger().info('Build completed. Running packaging...')
-            os.chdir(_ROOT_DIR)
-            subprocess.run([sys.executable, 'package.py', '--simd', args.simd])
-        else:
+        try:
             for phase_args in all_ninja_phases:
                 _run_build_process_with_retry(
                     *phase_args,
-                    max_attempts=args.build_retries,
-                    retry_delay=args.retry_delay)
+                    timeout=_compute_ci_build_timeout() if args.ci else None)
+        except KeyboardInterrupt:
+            get_logger().info('Build timed out, will resume in next stage.')
+            sys.exit(2)
+        if args.ci:
+            get_logger().info('Build completed. Running packaging...')
+            os.chdir(_ROOT_DIR)
+            subprocess.run([sys.executable, 'package.py', '--simd', args.simd])
         os.chdir(_ROOT_DIR)
 
     if not args.prepare_only:
